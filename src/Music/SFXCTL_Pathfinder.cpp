@@ -28,12 +28,18 @@ namespace {
     #define ROUTER_SAMPLE                    0xFFFF
 
     #define THEMES                           4
-    #define ENDING_SWAPS                     2
     #define MOST_ENDING                      16
     #define MOST_NODES                       8192
     #define MOST_SEGMENTS                    8192
     #define MOST_WALK                        1024
     #define NO_LAYER                         (-1)
+
+    #define NODE_COUNT(map)                  ((int)MAP_WORD(map, MAP_NODE_COUNT))
+    #define NODE_AT(map, node)               ((DWORD)MAP_WORD(map, MAP_DWORD(map, MAP_NODE_TABLE) + 2 * (node)) * 4)
+    #define BRANCH_COUNT(map, at)            ((int)((MAP_DWORD(map, (at) + NODE_FLAGS) >> BRANCH_COUNT_SHIFT) & BRANCH_COUNT_MASK))
+    #define BRANCH_AT(map, at, index)        (*(const Branch*)((map) + (at) + NODE_SIZE + BRANCH_SIZE * (index)))
+    #define HAS_AUDIO(segment)               ((segment) > 0 && (segment) < FIRST_SPECIAL_SAMPLE)
+    #define IS_VANILLA(node)                 ((node) >= 0 && (node) < VANILLA_NODES)
 
     const BYTE kPickBranchCode[]             = { 0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08 };
     const BYTE kRandomSeedCode[]             = { 0x55, 0x8B, 0xEC, 0x8B, 0x4D, 0x08 };
@@ -44,10 +50,6 @@ namespace {
     const int kPullingAwayHeads[THEMES]      = { 213, 613, 889, 1293 };
     const int kChaseEndingHeads[THEMES]      = { 415, 743, 1116, 1475 };
     const int kPullingAwayEndingHeads[THEMES] = { 421, 749, 1121, 1481 };
-    const int kBustedStingerParts[]          = { 383, 705 };
-    const int kEvadeStingerParts[]           = { 393, 399, 717, 727 };
-
-    typedef void (__cdecl* RandomSeedFunction)(int seed);
 
     struct Branch {
         signed char low;
@@ -55,36 +57,48 @@ namespace {
         short       next;
     };
 
+    struct Stinger {
+        int         part;
+        const bool* on;
+    };
+
+    struct ReplacedRun {
+        int entry;
+        int first;
+        int last;
+    };
+
+    const Stinger kStingers[] = {
+        { 383, &Config::gSettings.UnusedBustedTheme },   { 705, &Config::gSettings.UnusedBustedTheme },
+        { 393, &Config::gSettings.UnusedCooldownTheme }, { 399, &Config::gSettings.UnusedCooldownTheme },
+        { 717, &Config::gSettings.UnusedCooldownTheme }, { 727, &Config::gSettings.UnusedCooldownTheme }
+    };
+
+    const ReplacedRun kReplacedRuns[]        = { { 286, 287, 305 } };
+
+    typedef void (__cdecl* RandomSeedFunction)(int seed);
+
     DWORD       gPickBranchBack              = PICK_BRANCH + sizeof(kPickBranchCode);
-    int         gHeldIntensity               = -1;
     const BYTE* gTrackMap                    = NULL;
-    short       gSegmentNode[MOST_SEGMENTS];
-    signed char gNodeLayer[MOST_NODES];
-    int         gWalkSeen[MOST_NODES];
-    int         gTrackStart[THEMES]          = { NO_NODE, NO_NODE, NO_NODE, NO_NODE };
-    int         gTrackLast[THEMES]           = { NO_NODE, NO_NODE, NO_NODE, NO_NODE };
+    int         gHeldIntensity               = -1;
     int         gTrackTheme                  = -1;
     int         gTrackSegment                = -1;
+    int         gTrackStart[THEMES]          = { NO_NODE, NO_NODE, NO_NODE, NO_NODE };
+    int         gTrackLast[THEMES]           = { NO_NODE, NO_NODE, NO_NODE, NO_NODE };
+    short       gSegmentNode[MOST_SEGMENTS];
+    signed char gNodeLayer[MOST_NODES];
+    bool        gReplaced[MOST_NODES];
+    int         gWalkSeen[MOST_NODES];
     int         gEnding[THEMES][MOST_ENDING];
     int         gEndingCount[THEMES];
-    int         gEndingSwap[THEMES][ENDING_SWAPS];
+    int         gEndingSwap[THEMES][2];
 
-    int    __cdecl GamePickBranch(int node, int value, int flag);
-    int    NodeCount(const BYTE* map);
-    DWORD  NodeAt(const BYTE* map, int node);
-    int    SegmentOf(const BYTE* map, int node);
-    int    PartHead(const BYTE* map, int node);
-    int    BranchCount(const BYTE* map, DWORD at);
-    Branch BranchAt(const BYTE* map, DWORD at, int index);
-    int    PickedBranch(const BYTE* map, DWORD at, int value);
-    bool   HasAudio(int segment);
-    bool   InParts(const int* parts, int count, int part);
-    int    ThemeOfPart(int part, const int* heads);
-
-    const BYTE* CurrentMap() {
-        BYTE* project = Memory::Read<BYTE*>((const void*)CURRENT_PROJECT, 0);
-        return Memory::Read<const BYTE*>(project, PATH_PROJECT_MAP);
-    }
+    int __cdecl GamePickBranch(int node, int value, int flag);
+    int SegmentOf(const BYTE* map, int node);
+    int PartOf(const BYTE* map, int node, WORD firstNone);
+    int PickedBranch(const BYTE* map, DWORD at, int value);
+    int FirstBranch(const BYTE* map, int node, bool toInsert);
+    int ThemeOfPart(int part, const int* heads);
 
     int ThemeOf(int node) {
         for (int theme = 0; theme < THEMES; ++theme)
@@ -97,78 +111,60 @@ namespace {
     }
 
     int TrackTheme(int part) {
-        int chase = ThemeOfPart(part, kChaseHeads);
-        return (chase >= 0) ? chase : ThemeOfPart(part, kPullingAwayHeads);
+        int theme = ThemeOfPart(part, kChaseHeads);
+        return (theme >= 0) ? theme : ThemeOfPart(part, kPullingAwayHeads);
     }
 
-    int PursuitTheme(int part) {
-        int track = TrackTheme(part);
-        return (track >= 0) ? track : ThemeOfPart(part, kClosingInHeads);
-    }
-
-    int EndingTheme(int part) {
-        int chase = ThemeOfPart(part, kChaseEndingHeads);
-        return (chase >= 0) ? chase : ThemeOfPart(part, kPullingAwayEndingHeads);
-    }
-
-    int FirstGameTarget(const BYTE* map, int node) {
-        DWORD at = NodeAt(map, node);
-        int count = BranchCount(map, at);
-        for (int i = 0; i < count; ++i) {
-            Branch branch = BranchAt(map, at, i);
-            if (branch.next >= 0 && branch.next < VANILLA_NODES) return branch.next;
-        }
-        return NO_NODE;
+    bool TrackPlays(int theme, int node) {
+        if (node == NO_NODE) return false;
+        return (node >= VANILLA_NODES) ? ThemeOn(theme) : (!gReplaced[node] || !ThemeOn(theme));
     }
 
     bool RestoredPickOn(const BYTE* map, int game) {
-        int part = PartHead(map, game);
-        if (InParts(kBustedStingerParts, sizeof(kBustedStingerParts) / sizeof(kBustedStingerParts[0]), part)) return Config::gSettings.UnusedBustedTheme;
-        if (InParts(kEvadeStingerParts, sizeof(kEvadeStingerParts) / sizeof(kEvadeStingerParts[0]), part)) return Config::gSettings.UnusedCooldownTheme;
+        int part = PartOf(map, game, FIRST_SPECIAL_SAMPLE);
+        for (int i = 0; i < COUNT_OF(kStingers); ++i)
+            if (kStingers[i].part == part) return *kStingers[i].on;
         return ThemeOn(ThemeOf(game));
     }
 
     int KeptTarget(const BYTE* map, int node, int value, int next) {
-        DWORD at = NodeAt(map, node);
-        int count = BranchCount(map, at);
+        DWORD at = NODE_AT(map, node);
+        int count = BRANCH_COUNT(map, at);
         int picked = PickedBranch(map, at, value);
-        if (picked < 0 || BranchAt(map, at, picked).next != next)
-            for (picked = 0; picked < count && BranchAt(map, at, picked).next != next; ++picked) {}
-        if (picked >= count) return NO_NODE;
-        Branch taken = BranchAt(map, at, picked);
+        if (picked < 0 || BRANCH_AT(map, at, picked).next != next)
+            for (picked = 0; picked < count && BRANCH_AT(map, at, picked).next != next; ++picked) {}
         for (int i = picked + 1; i < count; ++i) {
-            Branch kept = BranchAt(map, at, i);
-            if (kept.low == taken.low && kept.high == taken.high && kept.next >= 0 && kept.next < VANILLA_NODES) return kept.next;
+            Branch taken = BRANCH_AT(map, at, picked);
+            Branch kept = BRANCH_AT(map, at, i);
+            if (kept.low == taken.low && kept.high == taken.high && IS_VANILLA(kept.next)) return kept.next;
         }
         return NO_NODE;
     }
 
-    void WalkLayer(const BYTE* map, int head, int value, int stamp) {
-        int node = head;
+    void WalkLayer(const BYTE* map, int node, int value, int stamp) {
         for (int step = 0; step < MOST_WALK; ++step) {
-            int picked = PickedBranch(map, NodeAt(map, node), value);
+            int picked = PickedBranch(map, NODE_AT(map, node), value);
             if (picked < 0) return;
-            node = BranchAt(map, NodeAt(map, node), picked).next;
-            if (node < 0 || node >= NodeCount(map) || gWalkSeen[node] == stamp || TrackTheme(SFXCTL_Pathfinder::PlayingPart(map, node)) < 0) return;
+            node = BRANCH_AT(map, NODE_AT(map, node), picked).next;
+            if (node < 0 || node >= NODE_COUNT(map) || gWalkSeen[node] == stamp || TrackTheme(SFXCTL_Pathfinder::PlayingPart(map, node)) < 0) return;
             gWalkSeen[node] = stamp;
-            if (HasAudio(SegmentOf(map, node)) && gNodeLayer[node] == NO_LAYER) gNodeLayer[node] = (signed char)value;
+            int segment = SegmentOf(map, node);
+            if (HAS_AUDIO(segment) && gNodeLayer[node] == NO_LAYER) gNodeLayer[node] = (signed char)value;
         }
     }
 
     int WalkEnding(const BYTE* map, int head, int theme) {
-        if (head >= NodeCount(map) || SegmentOf(map, head) != HEAD_SAMPLE) return NO_NODE;
         int swap = NO_NODE;
         int node = head;
-        for (int step = 0; step < MOST_ENDING * 2; ++step) {
-            DWORD at = NodeAt(map, node);
-            if (BranchCount(map, at) == 0) break;
-            node = BranchAt(map, at, 0).next;
-            if (node < 0 || node >= NodeCount(map) || SFXCTL_Pathfinder::PlayingPart(map, node) != head) break;
+        if (head >= NODE_COUNT(map) || SegmentOf(map, head) != HEAD_SAMPLE) return NO_NODE;
+        for (int step = 0; step < MOST_ENDING * 2 && BRANCH_COUNT(map, NODE_AT(map, node)) > 0; ++step) {
+            node = BRANCH_AT(map, NODE_AT(map, node), 0).next;
+            if (node < 0 || node >= NODE_COUNT(map) || SFXCTL_Pathfinder::PlayingPart(map, node) != head) break;
             int segment = SegmentOf(map, node);
             if (segment == FIRE_SAMPLE) {
                 if (step > 0) break;
                 swap = node;
-            } else if (HasAudio(segment) && gEndingCount[theme] < MOST_ENDING) {
+            } else if (HAS_AUDIO(segment) && gEndingCount[theme] < MOST_ENDING) {
                 gEnding[theme][gEndingCount[theme]++] = node;
             }
         }
@@ -176,18 +172,26 @@ namespace {
     }
 
     void FindTracks(const BYTE* map) {
+        int nodes = NODE_COUNT(map);
+        int stamp = 0;
         gTrackMap = map;
         for (int theme = 0; theme < THEMES; ++theme) gTrackStart[theme] = gTrackLast[theme] = NO_NODE;
-        int nodes = NodeCount(map);
-        if (SFXCTL_Pathfinder::MapDword(map, 0) != PATH_MAP_MAGIC || nodes > MOST_NODES) return;
+        if (MAP_DWORD(map, 0) != PATH_MAP_MAGIC || nodes > MOST_NODES) return;
         memset(gSegmentNode, 0xFF, sizeof(gSegmentNode));
         memset(gNodeLayer, 0xFF, sizeof(gNodeLayer));
+        memset(gReplaced, 0, sizeof(gReplaced));
         memset(gWalkSeen, 0, sizeof(gWalkSeen));
+
+        for (int run = 0; run < COUNT_OF(kReplacedRuns); ++run) {
+            if (kReplacedRuns[run].entry >= nodes || FirstBranch(map, kReplacedRuns[run].entry, true) == NO_NODE) continue;
+            for (int node = kReplacedRuns[run].first; node <= kReplacedRuns[run].last && node < nodes; ++node) gReplaced[node] = true;
+        }
 
         for (int node = 0; node < nodes; ++node) {
             int segment = SegmentOf(map, node);
-            if (!HasAudio(segment) || segment >= MOST_SEGMENTS || PursuitTheme(SFXCTL_Pathfinder::PlayingPart(map, node)) < 0) continue;
-            if (gSegmentNode[segment] == NO_NODE) gSegmentNode[segment] = (short)node;
+            if (!HAS_AUDIO(segment) || segment >= MOST_SEGMENTS || gSegmentNode[segment] != NO_NODE) continue;
+            int part = SFXCTL_Pathfinder::PlayingPart(map, node);
+            if (TrackTheme(part) >= 0 || ThemeOfPart(part, kClosingInHeads) >= 0) gSegmentNode[segment] = (short)node;
         }
         for (int segment = 0; segment < MOST_SEGMENTS; ++segment) {
             if (gSegmentNode[segment] == NO_NODE) continue;
@@ -196,61 +200,48 @@ namespace {
             else if (segment > gTrackLast[theme]) gTrackLast[theme] = segment;
         }
 
-        int stamp = 0;
         for (int theme = 0; theme < THEMES; ++theme) {
             int heads[2] = { kChaseHeads[theme], kPullingAwayHeads[theme] };
-            for (int h = 0; h < 2; ++h) {
-                int head = heads[h];
-                if (head >= nodes || SegmentOf(map, head) != HEAD_SAMPLE) continue;
-                DWORD at = NodeAt(map, head);
-                for (int b = 0; b < BranchCount(map, at); ++b) {
-                    Branch branch = BranchAt(map, at, b);
-                    int low = (branch.low < 0) ? 0 : branch.low;
-                    WalkLayer(map, head, (low + branch.high) / 2, ++stamp);
-                }
-            }
-            int chase = kChaseHeads[theme];
-            if (chase >= nodes || SegmentOf(map, chase) != HEAD_SAMPLE || BranchCount(map, NodeAt(map, chase)) == 0) continue;
-            int start = SegmentOf(map, BranchAt(map, NodeAt(map, chase), 0).next);
-            if (!HasAudio(start) || start >= MOST_SEGMENTS || gSegmentNode[start] == NO_NODE || start > gTrackLast[theme]) continue;
-            gTrackStart[theme] = start;
-        }
-
-        for (int theme = 0; theme < THEMES; ++theme) {
             gEndingCount[theme] = 0;
             gEndingSwap[theme][0] = WalkEnding(map, kChaseEndingHeads[theme], theme);
             gEndingSwap[theme][1] = WalkEnding(map, kPullingAwayEndingHeads[theme], theme);
             if (gEndingSwap[theme][0] == NO_NODE || gEndingSwap[theme][1] == NO_NODE) gEndingCount[theme] = 0;
+            for (int h = 0; h < 2; ++h) {
+                if (heads[h] >= nodes || SegmentOf(map, heads[h]) != HEAD_SAMPLE) continue;
+                DWORD at = NODE_AT(map, heads[h]);
+                for (int b = 0; b < BRANCH_COUNT(map, at); ++b) {
+                    Branch branch = BRANCH_AT(map, at, b);
+                    WalkLayer(map, heads[h], (((branch.low < 0) ? 0 : branch.low) + branch.high) / 2, ++stamp);
+                }
+            }
+            if (heads[0] >= nodes || SegmentOf(map, heads[0]) != HEAD_SAMPLE || BRANCH_COUNT(map, NODE_AT(map, heads[0])) == 0) continue;
+            int start = SegmentOf(map, BRANCH_AT(map, NODE_AT(map, heads[0]), 0).next);
+            if (HAS_AUDIO(start) && start < MOST_SEGMENTS && gSegmentNode[start] != NO_NODE && start <= gTrackLast[theme]) gTrackStart[theme] = start;
         }
     }
 
     int EndingPick(int theme, int node) {
-        if (gEndingCount[theme] == 0) return NO_NODE;
-        if (node == gEndingSwap[theme][0] || node == gEndingSwap[theme][1]) return gEnding[theme][0];
+        if (gEndingCount[theme] > 0 && (node == gEndingSwap[theme][0] || node == gEndingSwap[theme][1])) return gEnding[theme][0];
         for (int i = 0; i + 1 < gEndingCount[theme]; ++i)
             if (gEnding[theme][i] == node) return gEnding[theme][i + 1];
         return NO_NODE;
     }
 
     int NextTrackNode(int theme, int segment) {
-        int at = segment;
         for (int guard = gTrackStart[theme]; guard <= gTrackLast[theme]; ++guard) {
-            at = (at >= gTrackLast[theme]) ? gTrackStart[theme] : at + 1;
-            int node = gSegmentNode[at];
-            if (node != NO_NODE && (node < VANILLA_NODES || ThemeOn(theme))) return node;
+            segment = (segment >= gTrackLast[theme]) ? gTrackStart[theme] : segment + 1;
+            if (TrackPlays(theme, gSegmentNode[segment])) return gSegmentNode[segment];
         }
         return NO_NODE;
     }
 
     int GamePick(const BYTE* map, int node, int value, int flag, bool paused) {
         int next = GamePickBranch(node, value, flag);
-        if (next >= VANILLA_NODES && node < VANILLA_NODES) {
-            if (paused || !ThemeOn(ThemeOf(node))) {
-                int kept = KeptTarget(map, node, value, next);
-                if (kept != NO_NODE) next = kept;
-            }
+        if (next >= VANILLA_NODES && node < VANILLA_NODES && (paused || !ThemeOn(ThemeOf(node)))) {
+            int kept = KeptTarget(map, node, value, next);
+            if (kept != NO_NODE) next = kept;
         } else if (next >= VANILLA_NODES && node >= VANILLA_NODES && SegmentOf(map, node) == RANDOM_SAMPLE) {
-            int game = FirstGameTarget(map, node);
+            int game = FirstBranch(map, node, false);
             if (game != NO_NODE && !RestoredPickOn(map, game)) next = game;
         }
         return next;
@@ -258,15 +249,12 @@ namespace {
 
     int TrackPick(const BYTE* map, int theme, int node, int value, int flag, bool paused) {
         int segment = SegmentOf(map, node);
-        if (paused) {
-            if (!HasAudio(segment) || gNodeLayer[node] == NO_LAYER) return GamePick(map, node, value, flag, true);
-            return GamePick(map, node, gNodeLayer[node], flag, true);
-        }
         int next = NO_NODE;
+        if (paused) return GamePick(map, node, (HAS_AUDIO(segment) && gNodeLayer[node] != NO_LAYER) ? gNodeLayer[node] : value, flag, true);
         if (segment == HEAD_SAMPLE) {
             int resume = (gTrackTheme == theme && gTrackSegment >= 0) ? gSegmentNode[gTrackSegment] : NO_NODE;
-            next = (resume != NO_NODE && (resume < VANILLA_NODES || ThemeOn(theme))) ? resume : gSegmentNode[gTrackStart[theme]];
-        } else if (HasAudio(segment) && segment >= gTrackStart[theme] && segment <= gTrackLast[theme]) {
+            next = TrackPlays(theme, resume) ? resume : gSegmentNode[gTrackStart[theme]];
+        } else if (HAS_AUDIO(segment) && segment >= gTrackStart[theme] && segment <= gTrackLast[theme]) {
             next = NextTrackNode(theme, segment);
         }
         if (next == NO_NODE) return GamePick(map, node, value, flag, false);
@@ -276,7 +264,7 @@ namespace {
     }
 
     int __cdecl PickBranchHook(int node, int value, int flag) {
-        const BYTE* map = CurrentMap();
+        const BYTE* map = Memory::Read<const BYTE*>(Memory::Read<BYTE*>((const void*)CURRENT_PROJECT, 0), PATH_PROJECT_MAP);
         if (map == NULL) return GamePickBranch(node, value, flag);
         bool paused = SFXCTL_Pathfinder::GamePaused();
         if (!paused) gHeldIntensity = value;
@@ -284,20 +272,13 @@ namespace {
         if (map != gTrackMap) FindTracks(map);
 
         int part = SFXCTL_Pathfinder::PlayingPart(map, node);
-        int ending = EndingTheme(part);
+        int ending = ThemeOfPart(part, kChaseEndingHeads);
+        if (ending < 0) ending = ThemeOfPart(part, kPullingAwayEndingHeads);
         int next = (ending >= 0) ? EndingPick(ending, node) : NO_NODE;
-        if (next != NO_NODE) return next;
         int theme = TrackTheme(part);
+        if (next != NO_NODE) return next;
         if (theme >= 0 && gTrackStart[theme] != NO_NODE) return TrackPick(map, theme, node, value, flag, paused);
         return GamePick(map, node, value, flag, paused);
-    }
-
-    void SeedRandom() {
-        if (!Memory::Matches(RANDOM_SEED, kRandomSeedCode, sizeof(kRandomSeedCode))) return;
-        LARGE_INTEGER counter;
-        QueryPerformanceCounter(&counter);
-        DWORD seed = counter.LowPart ^ (DWORD)counter.HighPart ^ GetTickCount() ^ (GetCurrentProcessId() << 16);
-        ((RandomSeedFunction)RANDOM_SEED)((int)seed);
     }
 
     __declspec(naked) int __cdecl GamePickBranch(int, int, int) {
@@ -313,31 +294,16 @@ namespace {
 
 namespace SFXCTL_Pathfinder {
 
-    bool Init() {
-        bool patched = Memory::PatchBranch(PICK_BRANCH, kPickBranchCode, sizeof(kPickBranchCode), OPCODE_JUMP, (const void*)&PickBranchHook);
-        SeedRandom();
-        return patched;
-    }
-
-    WORD MapWord(const BYTE* map, DWORD at) {
-        WORD value = 0;
-        memcpy(&value, map + at, sizeof(value));
-        return value;
-    }
-
-    DWORD MapDword(const BYTE* map, DWORD at) {
-        DWORD value = 0;
-        memcpy(&value, map + at, sizeof(value));
-        return value;
+    void Init() {
+        LARGE_INTEGER counter;
+        Memory::PatchBranch(PICK_BRANCH, kPickBranchCode, sizeof(kPickBranchCode), OPCODE_JUMP, (const void*)&PickBranchHook);
+        if (!Memory::Matches(RANDOM_SEED, kRandomSeedCode, sizeof(kRandomSeedCode))) return;
+        QueryPerformanceCounter(&counter);
+        ((RandomSeedFunction)RANDOM_SEED)((int)(counter.LowPart ^ (DWORD)counter.HighPart ^ GetTickCount() ^ (GetCurrentProcessId() << 16)));
     }
 
     int PlayingPart(const BYTE* map, int node) {
-        if (node < 0 || node >= NodeCount(map)) return NO_NODE;
-        DWORD at = NodeAt(map, node);
-        WORD sample = MapWord(map, at);
-        if (sample == HEAD_SAMPLE) return node;
-        if (sample == ROUTER_SAMPLE) return NO_NODE;
-        return MapWord(map, at + NODE_PARENT);
+        return PartOf(map, node, ROUTER_SAMPLE);
     }
 
     bool TrackActive() {
@@ -358,54 +324,30 @@ namespace SFXCTL_Pathfinder {
 
 namespace {
 
-    int NodeCount(const BYTE* map) {
-        return SFXCTL_Pathfinder::MapWord(map, MAP_NODE_COUNT);
-    }
-
-    DWORD NodeAt(const BYTE* map, int node) {
-        return (DWORD)SFXCTL_Pathfinder::MapWord(map, SFXCTL_Pathfinder::MapDword(map, MAP_NODE_TABLE) + 2 * node) * 4;
-    }
-
     int SegmentOf(const BYTE* map, int node) {
-        return (node >= 0 && node < NodeCount(map)) ? SFXCTL_Pathfinder::MapWord(map, NodeAt(map, node)) : NO_NODE;
+        return (node >= 0 && node < NODE_COUNT(map)) ? MAP_WORD(map, NODE_AT(map, node)) : NO_NODE;
     }
 
-    int PartHead(const BYTE* map, int node) {
-        if (node < 0 || node >= NodeCount(map)) return NO_NODE;
-        DWORD at = NodeAt(map, node);
-        WORD sample = SFXCTL_Pathfinder::MapWord(map, at);
+    int PartOf(const BYTE* map, int node, WORD firstNone) {
+        if (node < 0 || node >= NODE_COUNT(map)) return NO_NODE;
+        WORD sample = MAP_WORD(map, NODE_AT(map, node));
         if (sample == HEAD_SAMPLE) return node;
-        if (sample >= FIRST_SPECIAL_SAMPLE) return NO_NODE;
-        return SFXCTL_Pathfinder::MapWord(map, at + NODE_PARENT);
-    }
-
-    int BranchCount(const BYTE* map, DWORD at) {
-        return (int)((SFXCTL_Pathfinder::MapDword(map, at + NODE_FLAGS) >> BRANCH_COUNT_SHIFT) & BRANCH_COUNT_MASK);
-    }
-
-    Branch BranchAt(const BYTE* map, DWORD at, int index) {
-        Branch branch;
-        memcpy(&branch, map + at + NODE_SIZE + BRANCH_SIZE * index, sizeof(branch));
-        return branch;
+        return (sample >= firstNone) ? NO_NODE : MAP_WORD(map, NODE_AT(map, node) + NODE_PARENT);
     }
 
     int PickedBranch(const BYTE* map, DWORD at, int value) {
-        int count = BranchCount(map, at);
-        for (int i = 0; i < count; ++i) {
-            Branch branch = BranchAt(map, at, i);
-            if (value >= branch.low && value <= branch.high) return i;
-        }
+        for (int i = 0; i < BRANCH_COUNT(map, at); ++i)
+            if (value >= BRANCH_AT(map, at, i).low && value <= BRANCH_AT(map, at, i).high) return i;
         return -1;
     }
 
-    bool HasAudio(int segment) {
-        return segment > 0 && segment < FIRST_SPECIAL_SAMPLE;
-    }
-
-    bool InParts(const int* parts, int count, int part) {
-        for (int i = 0; i < count; ++i)
-            if (parts[i] == part) return true;
-        return false;
+    int FirstBranch(const BYTE* map, int node, bool toInsert) {
+        DWORD at = NODE_AT(map, node);
+        for (int i = 0; i < BRANCH_COUNT(map, at); ++i) {
+            int next = BRANCH_AT(map, at, i).next;
+            if (toInsert ? next >= VANILLA_NODES : IS_VANILLA(next)) return next;
+        }
+        return NO_NODE;
     }
 
     int ThemeOfPart(int part, const int* heads) {

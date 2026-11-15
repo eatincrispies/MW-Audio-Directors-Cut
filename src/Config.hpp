@@ -8,15 +8,6 @@
 
 namespace Config {
 
-    enum Section {
-        SECTION_ROOT = 0,
-        SECTION_OTHER,
-        SECTION_INTERRUPT_RAM,
-        SECTION_INTERRUPT_RAM_HIGH,
-        SECTION_CALL_FOR_EV,
-        SECTION_SONG
-    };
-
     struct Song {
         char  Album[SONG_TEXT];
         char  Artist[SONG_TEXT];
@@ -36,8 +27,6 @@ namespace Config {
         bool  CallForEVHeliDown;
         Song  Songs[MOST_SONGS];
         int   SongCount;
-
-        Settings();
     };
 
     extern Settings gSettings;

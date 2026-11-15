@@ -1,4 +1,3 @@
-#include <windows.h>
 #include "Config.hpp"
 #include "Memory.hpp"
 #include "Music/SFXCTL_Pathfinder.hpp"

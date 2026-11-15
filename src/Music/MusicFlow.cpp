@@ -21,6 +21,9 @@ namespace {
     #define BUST_CLOSING_IN_MS               1500
     #define BUST_CLEAR_UPDATES               20
 
+    #define IS_TRACK_MUSIC(state)            ((state) == MusicFlow::STATE_CHASE || (state) == MusicFlow::STATE_PULLING_AWAY)
+    #define IS_PURSUIT_MUSIC(state)          (IS_TRACK_MUSIC(state) || (state) == MusicFlow::STATE_CLOSING_IN)
+
     typedef void (__thiscall* FlowUpdateFunction)(void* flow);
     typedef void (__thiscall* FlowChangeToFunction)(void* flow, int state);
     typedef int  (__thiscall* PursuitStatusFunction)(void* pursuit);
@@ -28,24 +31,7 @@ namespace {
     int gBustClear = 0;
 
     void* GetPursuit() {
-        void* soundAI = Memory::Read<void*>((const void*)SOUND_AI, 0);
-        return Memory::Read<void*>(soundAI, SOUND_AI_PURSUIT);
-    }
-
-    int FlowState(void* flow) {
-        return Memory::Read<int>(flow, FLOW_STATE);
-    }
-
-    void ChangeTo(void* flow, int state) {
-        ((FlowChangeToFunction)FLOW_CHANGE_TO)(flow, state);
-    }
-
-    bool IsPursuitMusic(int state) {
-        return state == MusicFlow::STATE_CHASE || state == MusicFlow::STATE_CLOSING_IN || state == MusicFlow::STATE_PULLING_AWAY;
-    }
-
-    bool IsTrackMusic(int state) {
-        return state == MusicFlow::STATE_CHASE || state == MusicFlow::STATE_PULLING_AWAY;
+        return Memory::Read<void*>(Memory::Read<void*>((const void*)SOUND_AI, 0), SOUND_AI_PURSUIT);
     }
 
     bool InCooldown() {
@@ -58,47 +44,46 @@ namespace {
         return (int)(Memory::Read<float>(GetPursuit(), PURSUIT_BUSTED_TIMER) * MS_PER_SECOND);
     }
 
+    void ChangeTo(void* flow, int state) {
+        ((FlowChangeToFunction)FLOW_CHANGE_TO)(flow, state);
+    }
+
     void __fastcall FlowChangeToHook(void* flow, void*, int state) {
-        if (state != FlowState(flow) && SFXCTL_Pathfinder::GamePaused()) return;
-        if (IsPursuitMusic(state) && InCooldown()) state = MusicFlow::STATE_COOLDOWN;
-        bool switchesPart = IsTrackMusic(state) || (state == MusicFlow::STATE_CLOSING_IN && BustTimerMs() < BUST_CLOSING_IN_MS);
-        if (switchesPart && IsTrackMusic(FlowState(flow)) && SFXCTL_Pathfinder::TrackActive()) return;
+        int playing = Memory::Read<int>(flow, FLOW_STATE);
+        if (state != playing && SFXCTL_Pathfinder::GamePaused()) return;
+        if (IS_PURSUIT_MUSIC(state) && InCooldown()) state = MusicFlow::STATE_COOLDOWN;
+        bool switchesPart = IS_TRACK_MUSIC(state) || (state == MusicFlow::STATE_CLOSING_IN && BustTimerMs() < BUST_CLOSING_IN_MS);
+        if (switchesPart && IS_TRACK_MUSIC(playing) && SFXCTL_Pathfinder::TrackActive()) return;
         ChangeTo(flow, state);
     }
 
     void __fastcall FlowUpdateHook(void* flow, void*) {
         ((FlowUpdateFunction)FLOW_UPDATE)(flow);
-        int state = FlowState(flow);
-        if (!IsPursuitMusic(state) || SFXCTL_Pathfinder::GamePaused()) return;
+        int state = Memory::Read<int>(flow, FLOW_STATE);
+        if (!IS_PURSUIT_MUSIC(state) || SFXCTL_Pathfinder::GamePaused()) return;
         if (InCooldown()) {
             ChangeTo(flow, MusicFlow::STATE_COOLDOWN);
-            return;
-        }
-        if (!SFXCTL_Pathfinder::TrackActive()) {
+        } else if (!SFXCTL_Pathfinder::TrackActive()) {
             gBustClear = 0;
-            return;
-        }
-        if (IsTrackMusic(state)) {
+        } else if (IS_TRACK_MUSIC(state)) {
             gBustClear = 0;
             if (BustTimerMs() >= BUST_CLOSING_IN_MS) ChangeTo(flow, MusicFlow::STATE_CLOSING_IN);
-            return;
+        } else {
+            gBustClear = (BustTimerMs() > BUST_STARTED_MS) ? 0 : gBustClear + 1;
+            if (gBustClear < BUST_CLEAR_UPDATES) return;
+            gBustClear = 0;
+            ChangeTo(flow, MusicFlow::STATE_CHASE);
         }
-        gBustClear = (BustTimerMs() > BUST_STARTED_MS) ? 0 : gBustClear + 1;
-        if (gBustClear < BUST_CLEAR_UPDATES) return;
-        gBustClear = 0;
-        ChangeTo(flow, MusicFlow::STATE_CHASE);
     }
 
 }
 
 namespace MusicFlow {
 
-    bool Init() {
+    void Init() {
         int saved = Memory::Patches();
-        bool patched = Memory::PatchPointer(FLOW_CHANGE_TO_SLOT, FLOW_CHANGE_TO, (const void*)&FlowChangeToHook)
-                    && Memory::PatchPointer(FLOW_UPDATE_SLOT, FLOW_UPDATE, (const void*)&FlowUpdateHook);
-        if (!patched) Memory::Unpatch(saved);
-        return patched;
+        if (!Memory::PatchPointer(FLOW_CHANGE_TO_SLOT, FLOW_CHANGE_TO, (const void*)&FlowChangeToHook)
+            || !Memory::PatchPointer(FLOW_UPDATE_SLOT, FLOW_UPDATE, (const void*)&FlowUpdateHook)) Memory::Unpatch(saved);
     }
 
 }

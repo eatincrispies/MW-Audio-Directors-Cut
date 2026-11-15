@@ -1,5 +1,4 @@
 #pragma once
-#include <windows.h>
 
 namespace MusicFlow {
 
@@ -14,6 +13,6 @@ namespace MusicFlow {
         PURSUIT_COOLDOWN = 2
     };
 
-    bool Init();
+    void Init();
 
 }

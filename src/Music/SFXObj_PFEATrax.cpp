@@ -61,7 +61,6 @@ namespace {
 
     const BYTE kMaxSongsLoad[]               = { 0xA1, 0xC4, 0x42, 0x8F, 0x00 };
     const BYTE kFEDatabaseLoad[]             = { 0xA1, 0x90, 0xCF, 0x91, 0x00 };
-    const BYTE kPathStopCall[]               = { 0xE8, 0xB3, 0xA0, 0x34, 0x00 };
 
     struct SongInfo {
         const char* SongName;
@@ -105,20 +104,17 @@ namespace {
             int* maxSongs = (int*)MAX_SONGS;
             SongInfo** first = *(SongInfo***)(SONGS + SONGS_FIRST);
             SongInfo** last = *(SongInfo***)(SONGS + SONGS_LAST);
-            if (gVanillaSongs >= 0 || s.SongCount == 0 || first == NULL || last - first != *maxSongs) return;
+            if (gVanillaSongs >= 0 || first == NULL || last - first != *maxSongs) return;
             gVanillaSongs = *maxSongs;
-            int room = PLAYLIST_SLOTS - gVanillaSongs;
             int added = 0;
-            for (int i = 0; i < s.SongCount && added < room; ++i) {
+            for (; added < s.SongCount && gVanillaSongs + added < PLAYLIST_SLOTS; ++added) {
                 SongInfo* info = &gSongInfo[added];
-                info->SongName = s.Songs[i].SongName;
-                info->Artist = s.Songs[i].Artist;
-                info->Album = s.Songs[i].Album;
-                info->DefPlay = s.Songs[i].DefPlay;
-                info->PathEvent = (int)s.Songs[i].PathEvent;
-                SongInfo** end = *(SongInfo***)(SONGS + SONGS_LAST);
-                ((SongsInsertMethod)SONGS_INSERT)((void*)SONGS, end, 1, &info);
-                ++added;
+                info->SongName = s.Songs[added].SongName;
+                info->Artist = s.Songs[added].Artist;
+                info->Album = s.Songs[added].Album;
+                info->DefPlay = s.Songs[added].DefPlay;
+                info->PathEvent = (int)s.Songs[added].PathEvent;
+                ((SongsInsertMethod)SONGS_INSERT)((void*)SONGS, *(SongInfo***)(SONGS + SONGS_LAST), 1, &info);
             }
             *maxSongs = gVanillaSongs + added;
         }
@@ -130,105 +126,86 @@ namespace {
         __try {
             int total = *(const int*)MAX_SONGS;
             DWORD database = *(const DWORD*)FE_DATABASE;
-            if (database == 0 || total <= 0 || total > PLAYLIST_SLOTS) return;
-            DWORD profile = *(const DWORD*)(database + DATABASE_PROFILE);
-            if (profile == 0) return;
+            DWORD profile = (database != 0) ? *(const DWORD*)(database + DATABASE_PROFILE) : 0;
+            if (profile == 0 || total <= 0 || total > PLAYLIST_SLOTS) return;
             JukeboxEntry* playlist = (JukeboxEntry*)(profile + PROFILE_PLAYLIST);
             SongInfo* const* songs = *(SongInfo* const* const*)(SONGS + SONGS_FIRST);
             int vanilla = (gVanillaSongs >= 0) ? gVanillaSongs : total;
-            bool present[PLAYLIST_SLOTS];
-            bool kept[PLAYLIST_SLOTS];
-            memset(present, 0, sizeof(present));
-            memset(kept, 0, sizeof(kept));
+            bool present[PLAYLIST_SLOTS] = { false };
+            bool kept[PLAYLIST_SLOTS] = { false };
             for (int slot = 0; slot < total; ++slot) {
                 DWORD index = playlist[slot].SongIndex;
-                if (index < (DWORD)total && !present[index]) {
-                    present[index] = true;
-                    kept[slot] = true;
-                }
+                if (index < (DWORD)total && !present[index]) present[index] = kept[slot] = true;
             }
             for (int index = 0; index < total; ++index) {
                 if (present[index]) continue;
-                int slot = -1;
-                for (int s = vanilla; s < total && slot < 0; ++s)
-                    if (!kept[s]) slot = s;
-                for (int s = 0; s < total && slot < 0; ++s)
-                    if (!kept[s]) slot = s;
-                if (slot < 0) break;
+                int slot = vanilla;
+                while (slot < total && kept[slot]) ++slot;
+                if (slot >= total) for (slot = 0; slot < total && kept[slot]; ++slot) {}
+                if (slot >= total) break;
                 const SongInfo* song = (songs != NULL) ? songs[index] : NULL;
                 playlist[slot].SongIndex = (DWORD)index;
                 playlist[slot].Playability = (song != NULL && song->DefPlay != NULL) ? Playable(song->DefPlay) : (BYTE)SFXObj_PFEATrax::PLAY_OFF;
                 kept[slot] = true;
-                present[index] = true;
             }
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
         }
     }
 
-    bool HasSongEndVariable(const BYTE* map) {
-        DWORD variables = SFXCTL_Pathfinder::MapDword(map, MAP_VARIABLE_TABLE);
-        for (int v = 0; v < map[MAP_VARIABLE_COUNT]; ++v)
-            if (strncmp((const char*)(map + variables + VARIABLE_SIZE * v), SONG_END_VARIABLE, VARIABLE_NAME_SIZE) == 0) return true;
-        return false;
-    }
-
     bool IsSongHeadTest(const BYTE* map, DWORD at) {
-        BYTE form = map[at + ACTION_FORM];
-        int clause = (form >> ACTION_CLAUSE_SHIFT) & ACTION_CLAUSE_MASK;
-        return SFXCTL_Pathfinder::MapDword(map, at) == ACTION_TRACKS
+        int clause = (map[at + ACTION_FORM] >> ACTION_CLAUSE_SHIFT) & ACTION_CLAUSE_MASK;
+        return MAP_DWORD(map, at) == ACTION_TRACKS
             && (map[at + ACTION_TYPE] & ACTION_TYPE_MASK) == ACTION_CONDITION
-            && (form & ACTION_OPERANDS_MASK) == ACTION_BUILTIN_IS_CONSTANT
+            && (map[at + ACTION_FORM] & ACTION_OPERANDS_MASK) == ACTION_BUILTIN_IS_CONSTANT
             && (clause == SFXObj_PFEATrax::CLAUSE_IF || clause == SFXObj_PFEATrax::CLAUSE_ELSE_IF)
-            && SFXCTL_Pathfinder::MapWord(map, at + ACTION_FIRST) == BUILTIN_PART;
+            && MAP_WORD(map, at + ACTION_FIRST) == BUILTIN_PART;
     }
 
     void ScanSongEndings(const BYTE* map) {
+        bool themes = false;
+        bool variable = false;
         gSongMap = map;
         gSongEndReady = false;
         gSongHeadCount = 0;
-        if (SFXCTL_Pathfinder::MapDword(map, 0) != PATH_MAP_MAGIC) return;
-        bool themes = false;
-        DWORD events = SFXCTL_Pathfinder::MapDword(map, MAP_EVENT_TABLE);
+        if (MAP_DWORD(map, 0) != PATH_MAP_MAGIC) return;
+        for (int v = 0; v < map[MAP_VARIABLE_COUNT]; ++v)
+            if (strncmp((const char*)(map + MAP_DWORD(map, MAP_VARIABLE_TABLE) + VARIABLE_SIZE * v), SONG_END_VARIABLE, VARIABLE_NAME_SIZE) == 0) variable = true;
         for (int e = 0; e < map[MAP_EVENT_COUNT]; ++e) {
-            DWORD record = (DWORD)SFXCTL_Pathfinder::MapWord(map, events + 2 * e) * 4;
-            DWORD id = SFXCTL_Pathfinder::MapDword(map, record + EVENT_ID) & EVENT_ID_MASK;
+            DWORD record = (DWORD)MAP_WORD(map, MAP_DWORD(map, MAP_EVENT_TABLE) + 2 * e) * 4;
+            DWORD id = MAP_DWORD(map, record + EVENT_ID) & EVENT_ID_MASK;
             if (id == PURSUIT_THEME_EVENT) themes = true;
-            if (id != SONG_END_JUMP_EVENT) continue;
-            for (int a = 0; a < map[record + EVENT_ACTION_COUNT]; ++a) {
+            for (int a = 0; id == SONG_END_JUMP_EVENT && a < map[record + EVENT_ACTION_COUNT] && gSongHeadCount < MOST_SONG_HEADS; ++a) {
                 DWORD at = record + EVENT_HEADER_SIZE + ACTION_SIZE * a;
-                if (IsSongHeadTest(map, at) && gSongHeadCount < MOST_SONG_HEADS)
-                    gSongHeads[gSongHeadCount++] = SFXCTL_Pathfinder::MapWord(map, at + ACTION_SECOND);
+                if (IsSongHeadTest(map, at)) gSongHeads[gSongHeadCount++] = MAP_WORD(map, at + ACTION_SECOND);
             }
         }
-        gSongEndReady = HasSongEndVariable(map) && themes && gSongHeadCount > 0;
+        gSongEndReady = variable && themes && gSongHeadCount > 0;
     }
 
     const BYTE* MapOfTrack(DWORD track) {
         for (int p = 0; p < PATH_PROJECT_COUNT; ++p) {
             DWORD project = ((const DWORD*)PATH_PROJECTS)[p];
-            if (project == 0) continue;
-            for (int t = 0; t < PATH_TRACK_COUNT; ++t)
-                if (*(const DWORD*)(project + PATH_PROJECT_TRACKS + sizeof(DWORD) * t) == track)
-                    return *(const BYTE* const*)(project + PATH_PROJECT_MAP);
+            for (int t = 0; project != 0 && t < PATH_TRACK_COUNT; ++t)
+                if (*(const DWORD*)(project + PATH_PROJECT_TRACKS + sizeof(DWORD) * t) == track) return *(const BYTE* const*)(project + PATH_PROJECT_MAP);
         }
         return NULL;
     }
 
     bool SongPlaying(int track, const BYTE* self) {
         __try {
-            int before = *(const int*)(self + PREV_MUSIC_TYPE);
             int status = ((PathTrackStatusFunction)PATH_TRACK_STATUS)((unsigned int)track);
             DWORD data = ((PathTrackOfFunction)PATH_TRACK_OF)(track);
             const BYTE* map = (data != 0) ? MapOfTrack(data) : NULL;
-            if (map != NULL && map != gSongMap) ScanSongEndings(map);
-            int node = (data != 0) ? *(const short*)(data + TRACK_NODE) : NO_NODE;
-            int part = (map != NULL) ? SFXCTL_Pathfinder::PlayingPart(map, node) : NO_NODE;
+            if (map == NULL) return false;
+            if (map != gSongMap) ScanSongEndings(map);
+            int part = SFXCTL_Pathfinder::PlayingPart(map, *(const short*)(data + TRACK_NODE));
             bool song = false;
-            for (int i = 0; i < gSongHeadCount && !song; ++i) song = (gSongHeads[i] == part);
-            bool playing = status == SFXObj_PFEATrax::TRACK_QUEUEING || status == SFXObj_PFEATrax::TRACK_READY
-                        || status == SFXObj_PFEATrax::TRACK_PLAYING || status == SFXObj_PFEATrax::TRACK_FADING;
-            return before == SFXObj_PFEATrax::MUSIC_LICENSED && playing && map != NULL && gSongEndReady && song;
+            for (int i = 0; i < gSongHeadCount; ++i)
+                if (gSongHeads[i] == part) song = true;
+            return song && gSongEndReady && *(const int*)(self + PREV_MUSIC_TYPE) == SFXObj_PFEATrax::MUSIC_LICENSED
+                && (status == SFXObj_PFEATrax::TRACK_QUEUEING || status == SFXObj_PFEATrax::TRACK_READY
+                 || status == SFXObj_PFEATrax::TRACK_PLAYING || status == SFXObj_PFEATrax::TRACK_FADING);
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
             return false;
@@ -239,8 +216,7 @@ namespace {
         SFXCTL_Pathfinder::RestartTrack();
         bool ending = Config::gSettings.SongEndingTransitions && SongPlaying(track, self);
         ((PathSetNamedValueFunction)PATH_SET_NAMED_VALUE)(track, SONG_END_VARIABLE, ending ? 1 : 0);
-        if (ending) return 0;
-        return ((PathStopFunction)PATH_STOP)(track);
+        return ending ? 0 : ((PathStopFunction)PATH_STOP)(track);
     }
 
     __declspec(naked) void PlaylistDefaultsHook() {
@@ -281,16 +257,13 @@ namespace {
 
 namespace SFXObj_PFEATrax {
 
-    bool Init() {
-        bool songs = false;
-        if (Config::gSettings.SongCount > 0) {
-            int saved = Memory::Patches();
-            songs = Memory::PatchBranch(PLAYLIST_DEFAULTS_SITE, kMaxSongsLoad, sizeof(kMaxSongsLoad), OPCODE_JUMP, (const void*)&PlaylistDefaultsHook)
-                 && Memory::PatchBranch(INITIALIZE_EATRAX_SITE, kFEDatabaseLoad, sizeof(kFEDatabaseLoad), OPCODE_JUMP, (const void*)&InitializeEATraxHook);
-            if (!songs) Memory::Unpatch(saved);
-        }
-        bool endings = Memory::PatchBranch(INTERACTIVE_STOP_SITE, kPathStopCall, sizeof(kPathStopCall), OPCODE_CALL, (const void*)&InteractiveStopCall);
-        return songs && endings;
+    void Init() {
+        int saved = Memory::Patches();
+        if (Config::gSettings.SongCount > 0
+            && (!Memory::PatchBranch(PLAYLIST_DEFAULTS_SITE, kMaxSongsLoad, sizeof(kMaxSongsLoad), OPCODE_JUMP, (const void*)&PlaylistDefaultsHook)
+             || !Memory::PatchBranch(INITIALIZE_EATRAX_SITE, kFEDatabaseLoad, sizeof(kFEDatabaseLoad), OPCODE_JUMP, (const void*)&InitializeEATraxHook)))
+            Memory::Unpatch(saved);
+        Memory::PatchCall(INTERACTIVE_STOP_SITE, PATH_STOP, (const void*)&InteractiveStopCall);
     }
 
 }

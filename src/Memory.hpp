@@ -7,6 +7,7 @@
 
 #define OPCODE_CALL                      0xE8
 #define OPCODE_JUMP                      0xE9
+#define COUNT_OF(array)                  ((int)(sizeof(array) / sizeof((array)[0])))
 
 namespace Memory {
 
@@ -23,6 +24,8 @@ namespace Memory {
 
     bool  Matches(DWORD address, const BYTE* bytes, size_t length);
     bool  PatchBranch(DWORD site, const BYTE* expected, size_t length, BYTE opcode, const void* target);
+    bool  PatchCall(DWORD site, DWORD from, const void* to);
+    bool  PatchCondition(DWORD site, DWORD from, const void* to);
     bool  PatchPointer(DWORD slot, DWORD expected, const void* target);
     int   Patches();
     void  Unpatch(int count);

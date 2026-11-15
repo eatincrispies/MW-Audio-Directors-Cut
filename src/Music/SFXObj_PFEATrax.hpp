@@ -1,5 +1,4 @@
 #pragma once
-#include <windows.h>
 
 namespace SFXObj_PFEATrax {
 
@@ -26,6 +25,6 @@ namespace SFXObj_PFEATrax {
         CLAUSE_ELSE_IF = 2
     };
 
-    bool Init();
+    void Init();
 
 }

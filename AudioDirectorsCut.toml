@@ -1,48 +1,49 @@
 ## Audio Director's Cut
+## Booleans take true or false. Speeds are in km/h (0 = any speed).
 
-"Unused Theme 1"          = true
-"Unused Theme 2"          = true
-"Unused Theme 3"          = true
-"Unused Cooldown Theme"   = true
-"Unused Busted Theme"     = true
-"Song Ending Transitions" = true
+[PursuitMusic]
+UnusedTheme1        = true   # Restored pursuit theme 1
+UnusedTheme2        = true   # Restored pursuit theme 2
+UnusedTheme3        = true   # Restored pursuit theme 3
+UnusedCooldownTheme = true   # Restored cooldown/evade theme stingers
+UnusedBustedTheme   = true   # Restored busted theme stingers
 
-# Cop speech. MinPlayerSpeed is how fast you were driving when you hit the cop, in km/h. Switches take True or False.
+[CopSpeech]
+ScreamMinSpeed     = 48.0   # Min player speed to trigger normal cop screams on impact
+HighScreamMinSpeed = 48.0   # Min player speed to trigger high-intensity cop screams
+CallEMSOnUnitsDown = true   # Call EMS when 2 units wreck within 5s, or 3 within 35s
+CallEMSOnHeliDown  = true   # Call EMS when the police helicopter is destroyed
 
-[InterruptRam]
-MinPlayerSpeed = 48.0   # only hits while you drive at least this fast scream; 0 for any speed
+[EATrax]
+SongEndingTransitions = true   # Play smooth song endings instead of cutting off abruptly
 
-[InterruptRamHigh]
-MinPlayerSpeed = 48.0   # only hits while you drive at least this fast scream; 0 for any speed
-
-[CallForEV]
-UnitsDown = True   # a cop calls EMS when three or more units go down within 20 seconds
-HeliDown  = True   # a cop calls EMS when the helicopter is destroyed
+# Custom EA Trax (Most Wanted caps at 30 songs total: 26 vanilla + up to 4 here).
+# DefPlay (case-sensitive): "IG" = in-game, "FE" = menus, "AL" = both, "OFF" = disabled.
 
 [[Song]]
-Album     = "Legion of Boom"
-Artist    = "The Crystal Method"
-PathEvent = 0x01191100
 SongName  = "Weapons of Mass Distortion"
+Artist    = "The Crystal Method"
+Album     = "Legion of Boom"
 DefPlay   = "IG"
+PathEvent = 0x01191100
 
 [[Song]]
-Album     = "Blade: Trinity Soundtrack"
-Artist    = "Black Lab"
-PathEvent = 0x0117559B
 SongName  = "This Blood"
+Artist    = "Black Lab"
+Album     = "Blade: Trinity Soundtrack"
 DefPlay   = "FE"
+PathEvent = 0x0117559B
 
 [[Song]]
-Album     = "Astro-Creep: 2000"
-Artist    = "White Zombie"
-PathEvent = 0x016FB945
 SongName  = "Super-Charger Heaven"
+Artist    = "White Zombie"
+Album     = "Astro-Creep: 2000"
 DefPlay   = "IG"
+PathEvent = 0x016FB945
 
 [[Song]]
-Album     = "Astro-Creep: 2000"
-Artist    = "White Zombie"
-PathEvent = 0x015F0DE5
 SongName  = "More Human Than Human"
+Artist    = "White Zombie"
+Album     = "Astro-Creep: 2000"
 DefPlay   = "IG"
+PathEvent = 0x015F0DE5

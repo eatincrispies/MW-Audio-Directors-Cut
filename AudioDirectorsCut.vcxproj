@@ -100,21 +100,15 @@ copy /y "$(ProjectDir)AudioDirectorsCut.toml" "$(ProjectDir)Build\scripts\" &gt;
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClInclude Include="src\Config.hpp" />
-    <ClInclude Include="src\Memory.hpp" />
-    <ClInclude Include="src\Music\MusicFlow.hpp" />
-    <ClInclude Include="src\Music\SFXCTL_Pathfinder.hpp" />
-    <ClInclude Include="src\Music\SFXObj_PFEATrax.hpp" />
-    <ClInclude Include="src\Speech\SoundAI.hpp" />
+    <ClInclude Include="src\Hook.h" />
+    <ClInclude Include="src\Config.h" />
+    <ClInclude Include="src\Music\SFXCTL_Pathfinder.h" />
+    <ClInclude Include="src\Music\MusicFlow.h" />
+    <ClInclude Include="src\Music\SFXObj_PFEATrax.h" />
+    <ClInclude Include="src\Speech\SoundAI.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\dllmain.cpp" />
-    <ClCompile Include="src\Config.cpp" />
-    <ClCompile Include="src\Memory.cpp" />
-    <ClCompile Include="src\Music\MusicFlow.cpp" />
-    <ClCompile Include="src\Music\SFXCTL_Pathfinder.cpp" />
-    <ClCompile Include="src\Music\SFXObj_PFEATrax.cpp" />
-    <ClCompile Include="src\Speech\SoundAI.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="AudioDirectorsCut.toml" />
